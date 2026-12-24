@@ -20,7 +20,6 @@ import {
 } from "../infra/schema-migration-diagnostics.js";
 import { sqliteErrorCode } from "../infra/sqlite-error-diagnostics.js";
 import type { LegacyStateDetection } from "../infra/state-migrations.types.js";
-import { legacyWebFetchOrigin } from "../update/legacy-web-fetch-provider.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { readConfigMachineState } from "./config-machine-state.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -154,13 +153,7 @@ export async function upgradeStateDirectory(params: {
       }),
     ),
   );
-  const freshFetchSource =
-    snapshot.valid &&
-    inventory.targets.length === 0 &&
-    !inventory.legacySources &&
-    legacyWebFetchOrigin(snapshot.sourceConfig, inventory.stateAppVersion ?? null) === "current";
   let fetchConfig = snapshot.config;
-  let fetchRepairPending = false;
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
   let convergenceClean = true;
   const warnMigration = (id: string, error: unknown) => {
@@ -219,9 +212,8 @@ export async function upgradeStateDirectory(params: {
           await import("../commands/doctor/shared/automatic-config-repair.js");
         return planAutomaticConfigRepair(snapshot, heartbeatMigration, env, {
           startupState: inventory,
-          verifiedFreshFetchSource: freshFetchSource,
           onAdvisory: (message) => {
-            fetchRepairPending ||= requiresGatewayOnlyWebFetch(snapshot.config);
+            convergenceClean = false;
             log.warn(`config migration: ${message}`);
           },
         });
@@ -233,10 +225,6 @@ export async function upgradeStateDirectory(params: {
       warnMigration("config migration", error);
     }
   }
-  fetchRepairPending ||= Boolean(
-    configRepair?.config.meta?.migrations?.webFetchProvider &&
-    requiresGatewayOnlyWebFetch(snapshot.sourceConfig),
-  );
   let includeRepair: LegacyConfigUpdatePlan | undefined;
   if (
     (convergenceNeeded || !snapshot.valid) &&
@@ -311,10 +299,16 @@ export async function upgradeStateDirectory(params: {
             includeTarget,
           );
       if (readOnly || mountRefusal) {
+        if (
+          configRepair?.config.meta?.migrations?.webFetchProvider &&
+          requiresGatewayOnlyWebFetch(snapshot.sourceConfig)
+        ) {
+          convergenceClean = false;
+        }
         const pinned = configRepair?.config.tools?.web?.fetch?.provider;
         if (pinned && !snapshot.sourceConfig.tools?.web?.fetch?.provider?.trim()) {
           const { describeLegacyWebFetchSourceEdit } =
-            await import("../update/legacy-web-fetch-provider.js");
+            await import("../commands/doctor/shared/web-fetch-provider-repair.js");
           log.warn(`config migration: ${describeLegacyWebFetchSourceEdit(pinned)}`);
         }
         log.warn(
@@ -788,7 +782,6 @@ export async function upgradeStateDirectory(params: {
                     : undefined,
                 );
                 fetchConfig = configRepair.config;
-                fetchRepairPending &&= requiresGatewayOnlyWebFetch(fetchConfig);
                 log.info(`Migrated config: ${configRepair.changes.join("; ")}`);
                 upgraded ||= configWritePending;
               }
@@ -851,7 +844,6 @@ export async function upgradeStateDirectory(params: {
             if (
               convergenceNeeded &&
               convergenceClean &&
-              !fetchRepairPending &&
               buildId &&
               inventory.targets.some((target) => target.kind === "state" && target.version > 0)
             ) {
