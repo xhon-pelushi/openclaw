@@ -26,7 +26,10 @@ import {
   checkDeviceTokenPeer,
   openclawIdPeerKeyOf,
 } from "../../openclaw-id/device-token-binding.js";
-import { verifyGatewayDeviceToken } from "../../person-device-token.js";
+import {
+  renewProxyPersonDeviceToken,
+  verifyGatewayDeviceToken,
+} from "../../person-device-token.js";
 import { isPublicationTransportScope } from "../../publication-reader.js";
 import { withSerializedCredentialFallbackAttempt } from "../../rate-limit-attempt-serialization.js";
 import {
@@ -471,11 +474,15 @@ async function authenticateGatewayConnectCore(
         clientIp: browserRateLimitClientIp,
         verifyBootstrapToken: verifyDeviceBootstrapToken,
         async verifyDeviceToken(paramsLocal) {
-          const verified = await verifyGatewayDeviceToken({
+          const credential = {
             ...paramsLocal,
             requiredSharedGatewaySessionGeneration: getRequiredSharedGatewaySessionGeneration?.(),
-          });
-          if (!verified.ok) {
+          };
+          const verified = await verifyGatewayDeviceToken(credential);
+          const outdated =
+            verified.reason === "issuer-generation-stale" ||
+            verified.reason === "person-policy-changed";
+          if (!verified.ok && !outdated) {
             return verified;
           }
           const peer = await checkDeviceTokenPeer({
@@ -483,7 +490,17 @@ async function authenticateGatewayConnectCore(
             role: paramsLocal.role,
             peerKey: openclawIdPeerKeyOf(context.handler.ingressAttribution),
           });
-          return peer.ok ? verified : { ok: false, reason: peer.reason };
+          if (!peer.ok) {
+            return { ok: false, reason: peer.reason };
+          }
+          if (!outdated) {
+            return verified;
+          }
+          await renewProxyPersonDeviceToken(credential, {
+            config: context.configSnapshot,
+            generation: resolveSharedGatewaySessionGeneration(resolvedAuth, trustedProxies),
+          });
+          return verifyGatewayDeviceToken(credential);
         },
       });
   ({ authResult, authOk, authMethod } = authDecision);

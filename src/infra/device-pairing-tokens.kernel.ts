@@ -62,6 +62,7 @@ export function ensureDeviceTokenInWorker(params: {
   deviceId: string;
   role: string;
   scopes: string[];
+  authenticatedToken?: string;
   issuer?: DeviceAuthToken["issuer"];
   person?: DeviceAuthToken["person"];
   approval?: DeviceAuthToken["approval"];
@@ -109,6 +110,9 @@ export function ensureDeviceTokenInWorker(params: {
       if (reusablePairedDeviceToken({ ...device, tokens }, params)) {
         return { value: renewed, patch: { tokens } };
       }
+    }
+    if (params.authenticatedToken !== undefined) {
+      return { value: null };
     }
     const now = params.nowMs;
     const next = createDeviceAuthToken({

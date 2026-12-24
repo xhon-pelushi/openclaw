@@ -51,6 +51,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { CONTROL_UI_OPERATOR_SCOPES } from "./control-ui-bootstrap-contract.js";
 import { verifyHttpOperatorDeviceToken } from "./http-operator-device-token.js";
+import { setDeviceTokenBindingOwner } from "./openclaw-id/device-token-binding.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import {
   BROWSER_ORIGIN,
@@ -157,6 +158,7 @@ async function writeGatewayAuthConfig(params: {
   narrowToDeviceGrant?: boolean;
   identityScopes?: GatewayAuthConfig["identityScopes"];
   allowUsers?: string[];
+  trustedProxies?: string[];
 }): Promise<void> {
   testState.gatewayAuth = undefined;
   await writeConfigFile({
@@ -178,7 +180,7 @@ async function writeGatewayAuthConfig(params: {
           ...(params.narrowToDeviceGrant ? { narrowToDeviceGrant: true } : {}),
         },
       },
-      trustedProxies: ["127.0.0.1"],
+      trustedProxies: params.trustedProxies ?? ["127.0.0.1"],
       controlUi: { allowedOrigins: [BROWSER_ORIGIN] },
     },
   });
@@ -725,26 +727,34 @@ test("keeps a person's browser sign-in when the list of allowed users changes ar
   onTestFinished(closeSharedProxyGateway);
   const identityPath = deviceIdentityPath("allowed-users-change");
   let port: number | undefined;
-  const allow = async (allowUsers: string[]) => {
-    await closeSharedProxyGateway();
-    await writeGatewayAuthConfig({
+  const configure = (allowUsers: string[], trustedProxies?: string[]) =>
+    writeGatewayAuthConfig({
       mode: "trusted-proxy",
       deviceAutoApprove: { enabled: true, scopes: READ_WRITE },
       identityScopes: { "operator@example.com": ["operator.approvals"] },
       allowUsers,
+      trustedProxies,
     });
+  const allow = async (allowUsers: string[]) => {
+    await closeSharedProxyGateway();
+    await configure(allowUsers);
   };
-  const connect = async (scopes: string[], deviceToken?: string) => {
+  const connect = async (
+    scopes: string[],
+    deviceToken?: string,
+    beforeConnect?: () => Promise<void>,
+  ) => {
     port = await sharedProxyPort(port);
-    const response = await withBrowserWs(port, trustedProxyHeaders(), (ws) =>
-      connectReq(ws, {
+    const response = await withBrowserWs(port, trustedProxyHeaders(), async (ws) => {
+      await beforeConnect?.();
+      return connectReq(ws, {
         client: CONTROL_UI_CLIENT,
         deviceIdentityPath: identityPath,
         scopes,
         skipDefaultAuth: true,
         deviceToken,
-      }),
-    );
+      });
+    });
     const auth = asOptionalRecord(asOptionalRecord(response.payload)?.auth);
     return { ok: response.ok, deviceToken: auth?.deviceToken };
   };
@@ -756,9 +766,39 @@ test("keeps a person's browser sign-in when the list of allowed users changes ar
   await allow(["operator@example.com", "added@example.com"]);
   expect(await connect(requested)).toEqual({ ok: true, deviceToken });
 
+  await allow(["operator@example.com"]);
+  expect(await connect(WITH_APPROVALS, deviceToken)).toEqual({ ok: true, deviceToken });
+
+  const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+  const stored = async () => {
+    const entry = (await getPairedDevice(deviceId))?.tokens?.operator;
+    return { token: entry?.token, issuer: entry?.issuer, person: entry?.person };
+  };
+  const beforeProxyChange = await stored();
+  const throughRemovedProxy = await connect(WITH_APPROVALS, deviceToken, () =>
+    configure(["operator@example.com"], ["192.0.2.1"]),
+  );
+  expect(throughRemovedProxy.ok).toBe(false);
+  expect(await stored()).toEqual(beforeProxyChange);
+
   await allow(["added@example.com"]);
   expect((await connect(requested)).ok).toBe(false);
   expect((await connect(WITH_APPROVALS, deviceToken)).ok).toBe(false);
+
+  await allow(["operator@example.com", "added@example.com"]);
+  onTestFinished(() => setDeviceTokenBindingOwner(undefined));
+  const reportMismatch = vi.fn();
+  const fromAnotherPeer = await connect(WITH_APPROVALS, deviceToken, async () =>
+    setDeviceTokenBindingOwner({
+      lookup: () => "other-peer",
+      record: async () => {},
+      forget: async () => {},
+      reportMismatch,
+    }),
+  );
+  expect(fromAnotherPeer.ok).toBe(false);
+  expect(reportMismatch).toHaveBeenCalled();
+  expect(await stored()).toEqual(beforeProxyChange);
 });
 
 test("caps personal proxy replays without replacing their approved grant", async () => {

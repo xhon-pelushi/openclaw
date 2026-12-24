@@ -18,6 +18,7 @@ import {
   persistDeviceBootstrapTokenRecords,
   persistDevicePairingStoreState,
 } from "./device-pairing-store.js";
+import { deviceAuthTokenForWire } from "./device-pairing-token-utils.js";
 import {
   ensureDeviceToken,
   revokeDeviceToken,
@@ -570,6 +571,30 @@ describe("device pairing tokens", () => {
       "operator.admin",
     ]);
     await expect(verify(rotated.token, "new-generation")).resolves.toEqual({ ok: true, issuer });
+  });
+
+  test("does not bring back a personal token that was revoked before its renewal", async () => {
+    await pairDevice(["operator.read"], browserIdentity);
+    const params = {
+      deviceId: "browser-device-1",
+      role: "operator",
+      scopes: ["operator.read"],
+    };
+    const person = (generation: string) => ({
+      profileId: "person-1",
+      deviceScopes: params.scopes,
+      authPolicy: { generation, grantGeneration: "", authMethod: "trusted-proxy" as const },
+    });
+    const issued = await ensureDeviceToken({ ...params, person: person("old") });
+    const authenticatedToken = deviceAuthTokenForWire(requireValue(issued, "personal token"));
+    const renew = (generation: string) =>
+      ensureDeviceToken({ ...params, authenticatedToken, person: person(generation) });
+    await expect(renew("new")).resolves.toEqual({ ...issued, person: person("new") });
+
+    await revokeDeviceToken(params);
+    await expect(renew("newer")).resolves.toBeNull();
+    const stored = await getPairedDevice(params.deviceId, baseDir);
+    expect(stored?.tokens?.operator?.revokedAtMs).toBeTypeOf("number");
   });
 
   test("keeps ambiguous legacy device tokens valid across shared gateway auth rotation", async () => {

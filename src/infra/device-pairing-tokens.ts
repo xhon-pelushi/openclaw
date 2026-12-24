@@ -66,13 +66,13 @@ export async function ensureDeviceToken(params: {
   isIssuanceCurrent?: () => boolean;
   onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
 }): Promise<DeviceAuthToken | null> {
-  const { isIssuanceCurrent, authenticatedToken, onTokensRetired, ...input } = params;
+  const { isIssuanceCurrent, onTokensRetired, ...input } = params;
   return readCurrentPairedDevice(input.deviceId, (device) => {
     if (isIssuanceCurrent?.() === false || !device) {
       return null;
     }
-    const reusable = reusablePairedDeviceToken(device, { ...input, authenticatedToken });
-    if (reusable || authenticatedToken !== undefined) {
+    const reusable = reusablePairedDeviceToken(device, input);
+    if (reusable) {
       return reusable;
     }
     return executeDevicePairingMutation(
