@@ -155,7 +155,16 @@ export function reusablePairedDeviceToken(
       scopes: existing.person?.deviceScopes ?? existing.scopes,
       approvedScopes,
     }) &&
-    isDeepStrictEqual(existing.person, params.person) &&
+    isDeepStrictEqual(
+      existing.person && {
+        ...existing.person,
+        deviceScopes: normalizeDeviceAuthScopes(existing.person.deviceScopes),
+      },
+      params.person && {
+        ...params.person,
+        deviceScopes: normalizeDeviceAuthScopes(params.person.deviceScopes),
+      },
+    ) &&
     (params.authenticatedToken !== undefined
       ? verifyPairingToken(params.authenticatedToken, deviceAuthTokenForWire(existing))
       : !params.person ||
